@@ -60,7 +60,7 @@ app.post('/clients', async (req, res) => {
     return res.status(500).json({ error: 'Something went wrong' });
   }
 });
-// Updates an exixting client's information
+// Updates an existing client's information
 app.put('/clients/:id', async (req, res) => {
   const id = req.params.id;
   const { name, email } = req.body;
@@ -108,6 +108,53 @@ app.delete('/clients/:id', async (req, res) => {
   } catch (error) {
     console.error(error);
     return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.post('/wallets/:clientId/deposit', async (req, res) => {
+  const clientId = req.params.clientId;
+  const { amount, description } = req.body;
+
+  if (!(typeof amount === 'number' && amount > 0 && Number.isInteger(amount))) {
+    return res.status(400).json({ error: 'Invalid amount' });
+  }
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      'SELECT id FROM wallets WHERE client_id = ?',
+      [clientId],
+    );
+    if (rows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Wallet not found' });
+    }
+    const walletId = rows[0].id;
+    await connection.query(
+      "INSERT INTO transactions (wallet_id, type, amount, description) VALUES (?, 'deposit', ?, ?)",
+      [walletId, amount, description ?? null],
+    );
+    await connection.query(
+      'UPDATE wallets SET balance = balance + ? where id = ?',
+      [amount, walletId],
+    );
+
+    const [newBalance] = await connection.query(
+      'SELECT balance FROM  wallets WHERE id = ?',
+      [walletId],
+    );
+    const balance = newBalance[0].balance;
+    await connection.commit();
+
+    res.status(201).json({ walletId, amount, balance });
+  } catch (error) {
+    await connection.rollback();
+    console.error(error);
+
+    return res.status(500).json({ error: 'Something went wrong' });
+  } finally {
+    connection.release();
   }
 });
 
