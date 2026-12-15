@@ -136,7 +136,7 @@ app.post('/wallets/:clientId/deposit', async (req, res) => {
       [walletId, amount, description ?? null],
     );
     await connection.query(
-      'UPDATE wallets SET balance = balance + ? where id = ?',
+      'UPDATE wallets SET balance = balance + ? WHERE id = ?',
       [amount, walletId],
     );
 
@@ -152,6 +152,60 @@ app.post('/wallets/:clientId/deposit', async (req, res) => {
     await connection.rollback();
     console.error(error);
 
+    return res.status(500).json({ error: 'Something went wrong' });
+  } finally {
+    connection.release();
+  }
+});
+
+app.post('/wallets/:clientId/purchase', async (req, res) => {
+  const clientId = req.params.clientId;
+  const { amount, description } = req.body;
+
+  if (!(typeof amount === 'number' && amount > 0 && Number.isInteger(amount))) {
+    return res.status(400).json({ error: 'Invalid amount' });
+  }
+
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      'SELECT id, balance FROM wallets WHERE client_id = ? FOR UPDATE',
+      [clientId],
+    );
+
+    if (rows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Wallet not found' });
+    }
+
+    if (rows[0].balance < amount) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'Insufficient funds' });
+    }
+    const walletId = rows[0].id;
+    await connection.query(
+      "INSERT INTO transactions (wallet_id, type, amount, description) VALUES (?, 'purchase', ?, ?)",
+      [walletId, amount, description ?? null],
+    );
+    await connection.query(
+      'UPDATE wallets SET balance = balance - ? WHERE id = ?',
+      [amount, walletId],
+    );
+
+    const [newBalance] = await connection.query(
+      'SELECT balance FROM wallets WHERE id = ?',
+      [walletId],
+    );
+
+    const balance = newBalance[0].balance;
+    await connection.commit();
+
+    res.status(201).json({ walletId, amount, balance });
+  } catch (error) {
+    await connection.rollback();
+    console.error(error);
     return res.status(500).json({ error: 'Something went wrong' });
   } finally {
     connection.release();
